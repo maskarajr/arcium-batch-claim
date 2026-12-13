@@ -10,7 +10,8 @@
     "start": "vite preview --host 0.0.0.0 --port 4173",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
     "test": "vitest run",
-    "scrape:operator-names": "npx tsx scripts/scrape-operator-names.ts"
+    "scrape:operator-names": "npx tsx scripts/scrape-operator-names.ts",
+    "generate:og": "node scripts/generate-og.mjs"
   },
   "dependencies": {
     "@anchor-lang/core": "^1.0.2",
