@@ -11,6 +11,7 @@ import {
   type ActivityEvent,
   type ActivityItem,
 } from "./lib/activity";
+import { claimCsvFilename, downloadCsv, toClaimCsv } from "./lib/claimCsv";
 import { groupRowsByStakeAccOrder, sendClaimBatches } from "./lib/claim";
 import { canUndelegate, canWithdraw, exitStatusLabel, positionExitKind } from "./lib/exit";
 import { sendUndelegate, sendWithdraw, type ExitAction, type ExitProgress } from "./lib/exitTx";
@@ -95,9 +96,13 @@ function ActivityRow({ item }: { item: ActivityItem }) {
 function ActivityStrip({
   events,
   claiming,
+  lookupAddress,
+  operatorPrimaryByStakeAcc,
 }: {
   events: ActivityEvent[];
   claiming: boolean;
+  lookupAddress: string;
+  operatorPrimaryByStakeAcc: ReadonlyMap<string, string>;
 }) {
   const [expanded, setExpanded] = useState(false);
   if (!claiming && events.length === 0) return null;
@@ -105,6 +110,14 @@ function ActivityStrip({
   const items = activityItems(events);
   const headline = activityHeadline(events, claiming);
   const latest = activityLatestLine(items);
+  const claimCount = items.filter((x) => x.kind === "claim").length;
+  const onExportCsv = () => {
+    if (claimCount === 0) return;
+    downloadCsv(
+      claimCsvFilename(lookupAddress),
+      toClaimCsv(items, { operatorPrimaryByStakeAcc }),
+    );
+  };
   return (
     <section className="activity" aria-live="polite">
       <button
@@ -124,11 +137,18 @@ function ActivityStrip({
         </p>
       ) : null}
       {expanded ? (
-        <ul className="activity-list">
-          {items.map((item) => (
-            <ActivityRow key={activityItemKey(item)} item={item} />
-          ))}
-        </ul>
+        <>
+          <div className="activity-export">
+            <button type="button" className="ghost" disabled={claimCount === 0} onClick={onExportCsv}>
+              Export CSV
+            </button>
+          </div>
+          <ul className="activity-list">
+            {items.map((item) => (
+              <ActivityRow key={activityItemKey(item)} item={item} />
+            ))}
+          </ul>
+        </>
       ) : null}
     </section>
   );
@@ -612,6 +632,10 @@ function ClaimApp() {
       shell: s,
     } satisfies PosSummary;
   });
+  const operatorPrimaryByStakeAcc = useMemo(
+    () => new Map((shells ?? []).map((s) => [s.delegatedStakeAcc, s.primaryStake])),
+    [shells],
+  );
 
   const runClaim = useCallback(
     async (slice: ClaimableRow[]) => {
@@ -827,7 +851,12 @@ function ClaimApp() {
                 </button>
               </div>
             </div>
-            <ActivityStrip events={claimEvents} claiming={claiming} />
+            <ActivityStrip
+              events={claimEvents}
+              claiming={claiming}
+              lookupAddress={address}
+              operatorPrimaryByStakeAcc={operatorPrimaryByStakeAcc}
+            />
           </div>
 
           <div className="pos-list">
