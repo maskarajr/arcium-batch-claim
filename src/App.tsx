@@ -14,6 +14,7 @@ import {
 import { groupRowsByStakeAccOrder, sendClaimBatches } from "./lib/claim";
 import { canUndelegate, canWithdraw, exitStatusLabel, positionExitKind } from "./lib/exit";
 import { sendUndelegate, sendWithdraw, type ExitAction, type ExitProgress } from "./lib/exitTx";
+import { TipDev } from "./TipDev";
 import { INITIAL_BATCH_SIZE } from "./lib/constants";
 import { isUnnamedOperator, operatorCardLabel } from "./lib/operatorLabel";
 import { lookupClaimable, refreshPositionExit } from "./lib/positions";
@@ -854,6 +855,7 @@ function ClaimApp() {
           <FaqList />
         </>
       ) : null}
+      <TipDev />
     </div>
   );
 }
