@@ -11,11 +11,18 @@ import {
   type ActivityEvent,
   type ActivityItem,
 } from "./lib/activity";
+import { claimCsvFilename, downloadCsv, toClaimCsv } from "./lib/claimCsv";
 import { groupRowsByStakeAccOrder, sendClaimBatches } from "./lib/claim";
 import { canUndelegate, canWithdraw, exitStatusLabel, positionExitKind } from "./lib/exit";
 import { sendUndelegate, sendWithdraw, type ExitAction, type ExitProgress } from "./lib/exitTx";
-import { TipDev } from "./TipDev";
+import {
+  isValidSolanaAddress,
+  readAddressParam,
+  replaceAddressSearchParam,
+  solanaAddressError,
+} from "./lib/addressQuery";
 import { INITIAL_BATCH_SIZE } from "./lib/constants";
+import { TipDev } from "./TipDev";
 import { isUnnamedOperator, operatorCardLabel } from "./lib/operatorLabel";
 import { lookupClaimable, refreshPositionExit } from "./lib/positions";
 import { clearCachedProofs } from "./lib/proofCache";
@@ -25,6 +32,9 @@ import "@solana/wallet-adapter-react-ui/styles.css";
 
 /** Vite `/rpc` proxy. Must be absolute — web3.js rejects `/rpc`. Never `VITE_RPC_URL`. */
 const RPC = `${typeof window !== "undefined" ? window.location.origin : "http://localhost:5173"}/rpc`;
+
+/** Survives StrictMode remount so `/?address=` lookup is not issued twice. */
+let deepLinkLookupStarted = false;
 
 function activityItemKey(item: ActivityItem): string {
   switch (item.kind) {
@@ -96,9 +106,13 @@ function ActivityRow({ item }: { item: ActivityItem }) {
 function ActivityStrip({
   events,
   claiming,
+  lookupAddress,
+  operatorPrimaryByStakeAcc,
 }: {
   events: ActivityEvent[];
   claiming: boolean;
+  lookupAddress: string;
+  operatorPrimaryByStakeAcc: ReadonlyMap<string, string>;
 }) {
   const [expanded, setExpanded] = useState(false);
   if (!claiming && events.length === 0) return null;
@@ -106,6 +120,14 @@ function ActivityStrip({
   const items = activityItems(events);
   const headline = activityHeadline(events, claiming);
   const latest = activityLatestLine(items);
+  const claimCount = items.filter((x) => x.kind === "claim").length;
+  const onExportCsv = () => {
+    if (claimCount === 0) return;
+    downloadCsv(
+      claimCsvFilename(lookupAddress),
+      toClaimCsv(items, { operatorPrimaryByStakeAcc }),
+    );
+  };
   return (
     <section className="activity" aria-live="polite">
       <button
@@ -125,11 +147,18 @@ function ActivityStrip({
         </p>
       ) : null}
       {expanded ? (
-        <ul className="activity-list">
-          {items.map((item) => (
-            <ActivityRow key={activityItemKey(item)} item={item} />
-          ))}
-        </ul>
+        <>
+          <div className="activity-export">
+            <button type="button" className="ghost" disabled={claimCount === 0} onClick={onExportCsv}>
+              Export CSV
+            </button>
+          </div>
+          <ul className="activity-list">
+            {items.map((item) => (
+              <ActivityRow key={activityItemKey(item)} item={item} />
+            ))}
+          </ul>
+        </>
       ) : null}
     </section>
   );
@@ -516,7 +545,14 @@ function ClaimApp() {
   const { connection } = useConnection();
   const wallet = useWallet();
   const { setVisible } = useWalletModal();
-  const [address, setAddress] = useState("");
+  const [address, setAddress] = useState(
+    () => (typeof window !== "undefined" ? readAddressParam(window.location.search) : null) ?? "",
+  );
+  const hadDeepLink = useMemo(
+    () => (typeof window !== "undefined" ? readAddressParam(window.location.search) !== null : false),
+    [],
+  );
+  const [initialWalletPk] = useState(() => wallet.publicKey?.toBase58() ?? null);
   const [rows, setRows] = useState<ClaimableRow[] | null>(null);
   const [shells, setShells] = useState<PositionShell[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -530,11 +566,19 @@ function ClaimApp() {
   useEffect(() => {
     const pk = wallet.publicKey;
     if (!pk) return;
-    setAddress(pk.toBase58());
-  }, [wallet.publicKey]);
+    if (hadDeepLink && initialWalletPk && pk.toBase58() === initialWalletPk) return;
+    const next = pk.toBase58();
+    setAddress(next);
+    replaceAddressSearchParam(next);
+  }, [hadDeepLink, initialWalletPk, wallet.publicKey]);
+
+  const onAddressChange = useCallback((value: string) => {
+    setAddress(value);
+    if (!value.trim()) replaceAddressSearchParam(null);
+  }, []);
 
   const runLookup = useCallback(
-    async (skipCache: boolean) => {
+    async (skipCache: boolean, override?: string) => {
       setError(null);
       setClaimEvents([]);
       setRows([]);
@@ -542,7 +586,7 @@ function ClaimApp() {
       setNote("Looking up positions…");
       setBusy(true);
       try {
-        const pk = new PublicKey(address.trim());
+        const pk = new PublicKey((override ?? address).trim());
         const result = await lookupClaimable(
           connection,
           pk.toBase58(),
@@ -573,6 +617,7 @@ function ClaimApp() {
         setNote(
           `Arcium epoch ${result.currentEpoch.toString()}. ${result.note}`.trim(),
         );
+        replaceAddressSearchParam(pk.toBase58());
       } catch (err) {
         setRows(null);
         setShells(null);
@@ -584,6 +629,19 @@ function ClaimApp() {
     },
     [address, connection],
   );
+
+  useEffect(() => {
+    const raw = typeof window !== "undefined" ? readAddressParam(window.location.search) : null;
+    if (raw === null) return;
+    setAddress(raw);
+    if (!isValidSolanaAddress(raw)) {
+      setError(solanaAddressError(raw) ?? "Invalid public key");
+      return;
+    }
+    if (deepLinkLookupStarted) return;
+    deepLinkLookupStarted = true;
+    void runLookup(false, raw);
+  }, []);
 
   const onLookup = useCallback(
     (e: FormEvent) => {
@@ -613,6 +671,10 @@ function ClaimApp() {
       shell: s,
     } satisfies PosSummary;
   });
+  const operatorPrimaryByStakeAcc = useMemo(
+    () => new Map((shells ?? []).map((s) => [s.delegatedStakeAcc, s.primaryStake])),
+    [shells],
+  );
 
   const runClaim = useCallback(
     async (slice: ClaimableRow[]) => {
@@ -795,7 +857,7 @@ function ClaimApp() {
         note={note}
         compact={!idle}
         footer={idle && !busy ? <IdleGuide /> : undefined}
-        onAddress={setAddress}
+        onAddress={onAddressChange}
         onLookup={onLookup}
       />
 
@@ -828,7 +890,12 @@ function ClaimApp() {
                 </button>
               </div>
             </div>
-            <ActivityStrip events={claimEvents} claiming={claiming} />
+            <ActivityStrip
+              events={claimEvents}
+              claiming={claiming}
+              lookupAddress={address}
+              operatorPrimaryByStakeAcc={operatorPrimaryByStakeAcc}
+            />
           </div>
 
           <div className="pos-list">

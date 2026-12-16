@@ -576,6 +576,16 @@ tr:last-child td { border-bottom: 0; }
   font-size: 12px;
   font-weight: 500;
 }
+.activity-export {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.activity-export button {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 8px;
+}
 .activity-status { color: var(--muted); }
 .activity-list {
   list-style: none;
