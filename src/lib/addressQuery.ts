@@ -1,5 +1,22 @@
 import { PublicKey } from "@solana/web3.js";
 
+/** Sequential lookups stay RPC-proxy friendly. */
+export const MAX_LOOKUP_ADDRESSES = 10;
+
+export type InvalidLookupToken = {
+  token: string;
+  error: string;
+};
+
+export type ParsedLookupInput = {
+  /** Canonical `PublicKey.toBase58()`, first-seen order. */
+  valid: string[];
+  invalid: InvalidLookupToken[];
+  duplicateCount: number;
+  /** Unique valid keys past the cap. */
+  overflowCount: number;
+};
+
 /** Same check lookup uses: `new PublicKey(trimmed)`. */
 export function solanaAddressError(value: string): string | null {
   try {
@@ -8,6 +25,68 @@ export function solanaAddressError(value: string): string | null {
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
   }
+}
+
+/**
+ * Split on newlines, commas, or whitespace. Skip blanks. Validate each token.
+ * Invalid tokens do not drop valid ones. Dedupe by canonical pubkey. Cap unique valids.
+ */
+export function parseLookupAddresses(
+  raw: string,
+  max = MAX_LOOKUP_ADDRESSES,
+): ParsedLookupInput {
+  const tokens = raw.split(/[\s,]+/).map((t) => t.trim()).filter((t) => t.length > 0);
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  const invalid: InvalidLookupToken[] = [];
+  let duplicateCount = 0;
+  let overflowCount = 0;
+
+  for (const token of tokens) {
+    const error = solanaAddressError(token);
+    if (error) {
+      invalid.push({ token, error });
+      continue;
+    }
+    const canonical = new PublicKey(token.trim()).toBase58();
+    if (seen.has(canonical)) {
+      duplicateCount += 1;
+      continue;
+    }
+    seen.add(canonical);
+    if (valid.length >= max) {
+      overflowCount += 1;
+      continue;
+    }
+    valid.push(canonical);
+  }
+
+  return { valid, invalid, duplicateCount, overflowCount };
+}
+
+function clipToken(token: string): string {
+  return token.length > 48 ? `${token.slice(0, 24)}…${token.slice(-8)}` : token;
+}
+
+/** Human lines for invalid / duplicate / cap. Empty if none. */
+export function lookupParseNotices(parsed: ParsedLookupInput, max = MAX_LOOKUP_ADDRESSES): string[] {
+  const lines: string[] = [];
+  for (const item of parsed.invalid) {
+    lines.push(`${clipToken(item.token)}: ${item.error}`);
+  }
+  if (parsed.duplicateCount > 0) {
+    lines.push(
+      parsed.duplicateCount === 1
+        ? "1 duplicate address skipped."
+        : `${parsed.duplicateCount} duplicate addresses skipped.`,
+    );
+  }
+  if (parsed.overflowCount > 0) {
+    lines.push(
+      `Only the first ${max} unique addresses are looked up (${parsed.overflowCount} extra skipped).`,
+    );
+  }
+  return lines;
 }
 
 export function isValidSolanaAddress(value: string): boolean {

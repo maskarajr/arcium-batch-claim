@@ -1,6 +1,5 @@
 import { ConnectionProvider, WalletProvider, useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { WalletModalProvider, WalletMultiButton, useWalletModal } from "@solana/wallet-adapter-react-ui";
-import { PublicKey } from "@solana/web3.js";
 import { useCallback, useEffect, useMemo, useState, type FC, type FormEvent, type ReactNode } from "react";
 import {
   activityHeadline,
@@ -16,13 +15,13 @@ import { groupRowsByStakeAccOrder, sendClaimBatches } from "./lib/claim";
 import { canUndelegate, canWithdraw, exitStatusLabel, positionExitKind } from "./lib/exit";
 import { sendUndelegate, sendWithdraw, type ExitAction, type ExitProgress } from "./lib/exitTx";
 import {
-  isValidSolanaAddress,
+  lookupParseNotices,
+  parseLookupAddresses,
   readAddressParam,
   replaceAddressSearchParam,
-  solanaAddressError,
 } from "./lib/addressQuery";
 import { INITIAL_BATCH_SIZE } from "./lib/constants";
-import { isUnnamedOperator, operatorCardLabel } from "./lib/operatorLabel";
+import { ellipsisPk, isUnnamedOperator, operatorCardLabel } from "./lib/operatorLabel";
 import { lookupClaimable, refreshPositionExit } from "./lib/positions";
 import { clearCachedProofs } from "./lib/proofCache";
 import type { ClaimableRow, LookupProgress, PositionShell } from "./lib/types";
@@ -172,6 +171,55 @@ type PosSummary = {
   rows: ClaimableRow[];
   shell: PositionShell;
 };
+
+type AddressLookupState = {
+  address: string;
+  shells: PositionShell[] | null;
+  rows: ClaimableRow[];
+  error: string | null;
+};
+
+function positionsFromLookup(lookup: AddressLookupState): PosSummary[] {
+  return (lookup.shells ?? []).map((s) => {
+    const list = lookup.rows.filter((x) => x.delegatedStakeAcc === s.delegatedStakeAcc);
+    const readyHere = list.filter((x) => x.status === "proof-ready");
+    return {
+      acc: s.delegatedStakeAcc,
+      operator: s.operatorName,
+      stake: s.stakeBaseUnits,
+      epochs: readyHere.length,
+      sol: readyHere.reduce((sum, x) => sum + x.amountLamports, 0n),
+      rows: list,
+      shell: s,
+    } satisfies PosSummary;
+  });
+}
+
+function AddressHeading({ address }: { address: string }) {
+  const [copied, setCopied] = useState(false);
+  const onCopy = () => {
+    void navigator.clipboard.writeText(address).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    });
+  };
+  return (
+    <div className="addr-head">
+      <div className="addr-label" title={address}>
+        {ellipsisPk(address)}
+      </div>
+      <button
+        type="button"
+        className="pos-pk-copy"
+        title={address}
+        onClick={onCopy}
+        aria-label={copied ? "Copied lookup address" : "Copy lookup address"}
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
 
 function ProofTable({
   rows,
@@ -364,8 +412,8 @@ function AppChrome() {
         <BrandMark />
       </div>
       <p className="lede">
-        Leftover rewards, one address, claim per position. Unofficial helper until official claim-all
-        ships.
+        Leftover rewards, one or more addresses, claim per position. Unofficial helper until official
+        claim-all ships.
       </p>
     </header>
   );
@@ -398,7 +446,7 @@ const FAQ_ITEMS: { q: string; a: string }[] = [
   },
   {
     q: "Lookup vs Connect — what is the difference?",
-    a: "Paste the delegator / withdrawal-authority address (connect can fill it), then Lookup. That lists positions with no signing. Connect is for Claim, Undelegate, and Withdraw. You still have to click Lookup after connecting.",
+    a: "Paste one or more delegator / withdrawal-authority addresses (newlines, commas, or spaces; connect can fill the first), then Lookup. Valid addresses still run if some tokens are invalid. Connect is for Claim, Undelegate, and Withdraw. You still have to click Lookup after connecting.",
   },
   {
     q: "I have two cards for the same operator. Is that a bug?",
@@ -431,7 +479,7 @@ function IdleGuide() {
         <li>
           <span className="guide-n">Paste</span>
           <strong>Solana address</strong>
-          <span>Read-only lookup. Delegator / withdrawal authority. No wallet yet.</span>
+          <span>Read-only lookup. One or more delegator / withdrawal authorities. No wallet yet.</span>
         </li>
         <li>
           <span className="guide-n">Review</span>
@@ -457,6 +505,7 @@ function LookupSheet({
   address,
   busy,
   error,
+  notices,
   note,
   compact,
   footer,
@@ -466,12 +515,14 @@ function LookupSheet({
   address: string;
   busy: boolean;
   error: string | null;
+  notices: string[];
   note: string;
   compact?: boolean;
   footer?: ReactNode;
   onAddress: (value: string) => void;
   onLookup: (e: FormEvent) => void;
 }) {
+  const invalid = Boolean(error);
   return (
     <section className={compact ? "sheet sheet--compact" : "sheet"}>
       <div className="sheet-main">
@@ -484,14 +535,15 @@ function LookupSheet({
           </a>
         </p>
         <form className="hero" onSubmit={onLookup}>
-          <div className={error ? "lookup-join lookup-join--invalid" : "lookup-join"}>
-            <input
-              type="text"
-              placeholder="Delegator Solana address"
+          <div className={invalid ? "lookup-join lookup-join--invalid" : "lookup-join"}>
+            <textarea
+              rows={address.includes("\n") ? 3 : 1}
+              placeholder="Delegator Solana address — paste several, separated by newline, comma, or space"
               value={address}
               onChange={(e) => onAddress(e.target.value)}
               spellCheck={false}
-              aria-invalid={error ? true : undefined}
+              aria-invalid={invalid ? true : undefined}
+              aria-label="Delegator Solana addresses"
             />
             <button type="submit" className="primary" disabled={busy}>
               {busy ? "Fetching…" : "Lookup"}
@@ -503,9 +555,15 @@ function LookupSheet({
           <p className="err" role="alert">
             {error}
           </p>
-        ) : note ? (
-          <p className="note">{note}</p>
         ) : null}
+        {notices.length > 0 ? (
+          <ul className="lookup-notices" role="status">
+            {notices.map((line, i) => (
+              <li key={`${i}:${line}`}>{line}</li>
+            ))}
+          </ul>
+        ) : null}
+        {!error && note ? <p className="note">{note}</p> : null}
       </div>
       {footer}
     </section>
@@ -552,10 +610,10 @@ function ClaimApp() {
     [],
   );
   const [initialWalletPk] = useState(() => wallet.publicKey?.toBase58() ?? null);
-  const [rows, setRows] = useState<ClaimableRow[] | null>(null);
-  const [shells, setShells] = useState<PositionShell[] | null>(null);
+  const [lookups, setLookups] = useState<AddressLookupState[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notices, setNotices] = useState<string[]>([]);
   const [note, setNote] = useState("");
   const [claimEvents, setClaimEvents] = useState<ActivityEvent[]>([]);
   const [claiming, setClaiming] = useState(false);
@@ -576,65 +634,111 @@ function ClaimApp() {
     if (!value.trim()) replaceAddressSearchParam(null);
   }, []);
 
+  const patchLookup = useCallback(
+    (owner: string, patch: (cur: AddressLookupState) => AddressLookupState) => {
+      setLookups((prev) => prev?.map((item) => (item.address === owner ? patch(item) : item)) ?? null);
+    },
+    [],
+  );
+
   const runLookup = useCallback(
     async (skipCache: boolean, override?: string) => {
-      setError(null);
+      const parsed = parseLookupAddresses(override ?? address);
+      const parseNotices = lookupParseNotices(parsed);
+      setNotices(parseNotices);
       setClaimEvents([]);
-      setRows([]);
-      setShells(null);
-      setNote("Looking up positions…");
+      setCurrentEpoch(null);
+      if (parsed.valid.length === 0) {
+        setLookups(null);
+        setError((override ?? address).trim() ? "No valid Solana address." : "Paste a Solana address.");
+        setNote("");
+        return;
+      }
+      setError(null);
+      setLookups(parsed.valid.map((pk) => ({ address: pk, shells: null, rows: [], error: null })));
+      setNote(
+        parsed.valid.length === 1
+          ? "Looking up positions…"
+          : `Looking up 1/${parsed.valid.length} · ${ellipsisPk(parsed.valid[0]!)}`,
+      );
       setBusy(true);
+      replaceAddressSearchParam(parsed.valid.join(","));
       try {
-        const pk = new PublicKey((override ?? address).trim());
-        const result = await lookupClaimable(
-          connection,
-          pk.toBase58(),
-          (p: LookupProgress) => {
-            switch (p.kind) {
-              case "positions":
-                setShells(p.positions);
-                setCurrentEpoch(p.currentEpoch);
-                setNote(`Arcium epoch ${p.currentEpoch.toString()}. Streaming proofs…`);
-                return;
-              case "row":
-                setRows((prev) => [...(prev ?? []), p.row]);
-                setCurrentEpoch(p.currentEpoch);
-                setNote(
-                  `Arcium epoch ${p.currentEpoch.toString()}. Fetching proofs ${p.fetched}/${p.total}`,
-                );
-                return;
-              default: {
-                const _exhaustive: never = p;
-                return _exhaustive;
-              }
+        for (let i = 0; i < parsed.valid.length; i++) {
+          const pk = parsed.valid[i]!;
+          if (parsed.valid.length > 1) {
+            setNote(`Looking up ${i + 1}/${parsed.valid.length} · ${ellipsisPk(pk)}`);
+          }
+          try {
+            const result = await lookupClaimable(
+              connection,
+              pk,
+              (p: LookupProgress) => {
+                switch (p.kind) {
+                  case "positions":
+                    patchLookup(pk, (cur) => ({ ...cur, shells: p.positions, error: null }));
+                    setCurrentEpoch(p.currentEpoch);
+                    setNote(
+                      parsed.valid.length > 1
+                        ? `${i + 1}/${parsed.valid.length} · ${ellipsisPk(pk)} · Arcium epoch ${p.currentEpoch.toString()}. Streaming proofs…`
+                        : `Arcium epoch ${p.currentEpoch.toString()}. Streaming proofs…`,
+                    );
+                    return;
+                  case "row":
+                    patchLookup(pk, (cur) => ({ ...cur, rows: [...cur.rows, p.row] }));
+                    setCurrentEpoch(p.currentEpoch);
+                    setNote(
+                      parsed.valid.length > 1
+                        ? `${i + 1}/${parsed.valid.length} · ${ellipsisPk(pk)} · proofs ${p.fetched}/${p.total}`
+                        : `Arcium epoch ${p.currentEpoch.toString()}. Fetching proofs ${p.fetched}/${p.total}`,
+                    );
+                    return;
+                  default: {
+                    const _exhaustive: never = p;
+                    return _exhaustive;
+                  }
+                }
+              },
+              skipCache,
+            );
+            patchLookup(pk, (cur) => ({
+              ...cur,
+              rows: result.rows,
+              error: null,
+            }));
+            setCurrentEpoch(result.currentEpoch);
+            if (i === parsed.valid.length - 1) {
+              setNote(
+                parsed.valid.length > 1
+                  ? `Arcium epoch ${result.currentEpoch.toString()}. ${parsed.valid.length} addresses. ${result.note}`.trim()
+                  : `Arcium epoch ${result.currentEpoch.toString()}. ${result.note}`.trim(),
+              );
             }
-          },
-          skipCache,
-        );
-        setRows(result.rows);
-        setCurrentEpoch(result.currentEpoch);
-        setNote(
-          `Arcium epoch ${result.currentEpoch.toString()}. ${result.note}`.trim(),
-        );
-        replaceAddressSearchParam(pk.toBase58());
-      } catch (err) {
-        setRows(null);
-        setShells(null);
-        setCurrentEpoch(null);
-        setError(err instanceof Error ? err.message : String(err));
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (parsed.valid.length === 1) {
+              setLookups(null);
+              setError(message);
+            } else {
+              patchLookup(pk, (cur) => ({ ...cur, error: message }));
+            }
+          }
+        }
       } finally {
         setBusy(false);
       }
     },
-    [address, connection],
+    [address, connection, patchLookup],
   );
 
   useEffect(() => {
     const raw = typeof window !== "undefined" ? readAddressParam(window.location.search) : null;
     if (raw === null) return;
     setAddress(raw);
-    if (!isValidSolanaAddress(raw)) {
-      setError(solanaAddressError(raw) ?? "Invalid public key");
+    const parsed = parseLookupAddresses(raw);
+    if (parsed.valid.length === 0) {
+      setNotices(lookupParseNotices(parsed));
+      setError(raw.trim() ? "No valid Solana address." : "Paste a Solana address.");
       return;
     }
     if (deepLinkLookupStarted) return;
@@ -655,24 +759,20 @@ function ClaimApp() {
     void runLookup(true);
   }, [runLookup]);
 
-  const ready = rows?.filter((r) => r.status === "proof-ready") ?? [];
+  const allRows = lookups?.flatMap((g) => g.rows) ?? [];
+  const ready = allRows.filter((r) => r.status === "proof-ready");
   const totalLamports = ready.reduce((sum, r) => sum + r.amountLamports, 0n);
-  const positions: PosSummary[] = (shells ?? []).map((s) => {
-    const list = (rows ?? []).filter((x) => x.delegatedStakeAcc === s.delegatedStakeAcc);
-    const readyHere = list.filter((x) => x.status === "proof-ready");
-    return {
-      acc: s.delegatedStakeAcc,
-      operator: s.operatorName,
-      stake: s.stakeBaseUnits,
-      epochs: readyHere.length,
-      sol: readyHere.reduce((sum, x) => sum + x.amountLamports, 0n),
-      rows: list,
-      shell: s,
-    } satisfies PosSummary;
-  });
+  const multiAddress = (lookups?.length ?? 0) > 1;
   const operatorPrimaryByStakeAcc = useMemo(
-    () => new Map((shells ?? []).map((s) => [s.delegatedStakeAcc, s.primaryStake])),
-    [shells],
+    () =>
+      new Map(
+        (lookups ?? []).flatMap((g) => g.shells ?? []).map((s) => [s.delegatedStakeAcc, s.primaryStake]),
+      ),
+    [lookups],
+  );
+  const stakeAccOrder = useMemo(
+    () => (lookups ?? []).flatMap((g) => (g.shells ?? []).map((s) => s.delegatedStakeAcc)),
+    [lookups],
   );
 
   const runClaim = useCallback(
@@ -689,10 +789,7 @@ function ClaimApp() {
       setBusy(true);
       setClaiming(true);
       setClaimEvents([]);
-      const groups = groupRowsByStakeAccOrder(
-        slice,
-        (shells ?? []).map((s) => s.delegatedStakeAcc),
-      );
+      const groups = groupRowsByStakeAccOrder(slice, stakeAccOrder);
       try {
         for (const group of groups) {
           const result = await sendClaimBatches({
@@ -716,8 +813,11 @@ function ClaimApp() {
                   return;
                 case "claimed": {
                   const gone = `${event.stakeOffset}:${event.epoch}`;
-                  setRows((prev) =>
-                    (prev ?? []).filter((r) => `${r.stakeOffset}:${r.epoch}` !== gone),
+                  setLookups((prev) =>
+                    prev?.map((g) => ({
+                      ...g,
+                      rows: g.rows.filter((r) => `${r.stakeOffset}:${r.epoch}` !== gone),
+                    })) ?? null,
                   );
                   return;
                 }
@@ -730,8 +830,11 @@ function ClaimApp() {
           });
           if (result.claimedKeys.length > 0) {
             const gone = new Set(result.claimedKeys);
-            setRows((prev) =>
-              (prev ?? []).filter((r) => !gone.has(`${r.stakeOffset}:${r.epoch}`)),
+            setLookups((prev) =>
+              prev?.map((g) => ({
+                ...g,
+                rows: g.rows.filter((r) => !gone.has(`${r.stakeOffset}:${r.epoch}`)),
+              })) ?? null,
             );
           }
           if (result.stoppedAt) {
@@ -746,11 +849,11 @@ function ClaimApp() {
         setClaiming(false);
       }
     },
-    [connection, packSize, setVisible, shells, wallet],
+    [connection, packSize, setVisible, stakeAccOrder, wallet],
   );
 
   const runExit = useCallback(
-    async (action: ExitAction, shell: PositionShell) => {
+    async (action: ExitAction, shell: PositionShell, ownerAddress: string) => {
       if (!wallet.connected || !wallet.publicKey) {
         setVisible(true);
         return;
@@ -820,19 +923,32 @@ function ClaimApp() {
           setError(result.stoppedAt);
           return;
         }
-        const owner = address.trim() || wallet.publicKey.toBase58();
+        const owner = ownerAddress || wallet.publicKey.toBase58();
         const refreshed = await refreshPositionExit(connection, owner, shell.stakeOffset);
         setCurrentEpoch(refreshed.currentEpoch);
         if (action === "withdraw" || refreshed.closed) {
-          setShells((prev) => (prev ?? []).filter((s) => s.delegatedStakeAcc !== shell.delegatedStakeAcc));
-          setRows((prev) => (prev ?? []).filter((r) => r.delegatedStakeAcc !== shell.delegatedStakeAcc));
+          setLookups((prev) =>
+            prev?.map((g) =>
+              g.address !== owner
+                ? g
+                : {
+                    ...g,
+                    shells: (g.shells ?? []).filter((s) => s.delegatedStakeAcc !== shell.delegatedStakeAcc),
+                    rows: g.rows.filter((r) => r.delegatedStakeAcc !== shell.delegatedStakeAcc),
+                  },
+            ) ?? null,
+          );
         } else {
-          setShells((prev) =>
-            (prev ?? []).map((s) =>
-              s.delegatedStakeAcc === shell.delegatedStakeAcc
-                ? { ...s, deactivationEpoch: refreshed.deactivationEpoch }
-                : s,
-            ),
+          setLookups((prev) =>
+            prev?.map((g) => ({
+              ...g,
+              shells:
+                g.shells?.map((s) =>
+                  s.delegatedStakeAcc === shell.delegatedStakeAcc
+                    ? { ...s, deactivationEpoch: refreshed.deactivationEpoch }
+                    : s,
+                ) ?? null,
+            })) ?? null,
           );
         }
       } catch (err) {
@@ -842,10 +958,10 @@ function ClaimApp() {
         setClaiming(false);
       }
     },
-    [address, connection, setVisible, wallet],
+    [connection, setVisible, wallet],
   );
 
-  const idle = rows === null;
+  const idle = lookups === null;
 
   return (
     <div className={idle ? "wrap wrap--idle" : "wrap wrap--results"}>
@@ -853,6 +969,7 @@ function ClaimApp() {
         address={address}
         busy={busy}
         error={error}
+        notices={notices}
         note={note}
         compact={!idle}
         footer={idle && !busy ? <IdleGuide /> : undefined}
@@ -860,7 +977,7 @@ function ClaimApp() {
         onLookup={onLookup}
       />
 
-      {rows ? (
+      {lookups ? (
         <>
           <div className="claim-head">
             <div className="ink-card">
@@ -881,10 +998,12 @@ function ClaimApp() {
                     onChange={(e) => setPackSize(Math.max(1, Number(e.target.value) || 1))}
                   />
                 </label>
-                <button type="button" className="primary" disabled={busy || ready.length === 0} onClick={() => void runClaim(ready)}>
-                  Claim all
-                </button>
-                <button type="button" className="ghost" disabled={busy || !address.trim()} onClick={onForceRefresh}>
+                {multiAddress ? null : (
+                  <button type="button" className="primary" disabled={busy || ready.length === 0} onClick={() => void runClaim(ready)}>
+                    Claim all
+                  </button>
+                )}
+                <button type="button" className="ghost" disabled={busy || lookups.length === 0} onClick={onForceRefresh}>
                   Force refresh
                 </button>
               </div>
@@ -892,31 +1011,45 @@ function ClaimApp() {
             <ActivityStrip
               events={claimEvents}
               claiming={claiming}
-              lookupAddress={address}
+              lookupAddress={lookups.length === 1 ? lookups[0]!.address : address}
               operatorPrimaryByStakeAcc={operatorPrimaryByStakeAcc}
             />
           </div>
 
           <div className="pos-list">
-            {busy && (shells === null || positions.length === 0) ? (
-              <LookupSkeleton />
-            ) : shells === null || positions.length === 0 ? (
-              <EmptyPositions />
-            ) : (
-              positions.map((p) => (
-                <PositionBlock
-                  key={p.acc}
-                  p={p}
-                  busy={busy}
-                  packSize={packSize}
-                  currentEpoch={currentEpoch}
-                  walletPk={wallet.publicKey?.toBase58() ?? null}
-                  onClaim={runClaim}
-                  onUndelegate={(shell) => void runExit("undelegate", shell)}
-                  onWithdraw={(shell) => void runExit("withdraw", shell)}
-                />
-              ))
-            )}
+            {lookups.map((group) => {
+              const positions = positionsFromLookup(group);
+              const loading = group.shells === null && !group.error;
+              return (
+                <div className="addr-group" key={group.address}>
+                  {multiAddress ? <AddressHeading address={group.address} /> : null}
+                  {group.error ? (
+                    <p className="addr-error" role="alert">
+                      {group.error}
+                    </p>
+                  ) : null}
+                  {loading ? (
+                    <LookupSkeleton />
+                  ) : group.error && positions.length === 0 ? null : positions.length === 0 ? (
+                    <EmptyPositions />
+                  ) : (
+                    positions.map((p) => (
+                      <PositionBlock
+                        key={`${group.address}:${p.acc}`}
+                        p={p}
+                        busy={busy}
+                        packSize={packSize}
+                        currentEpoch={currentEpoch}
+                        walletPk={wallet.publicKey?.toBase58() ?? null}
+                        onClaim={runClaim}
+                        onUndelegate={(shell) => void runExit("undelegate", shell, group.address)}
+                        onWithdraw={(shell) => void runExit("withdraw", shell, group.address)}
+                      />
+                    ))
+                  )}
+                </div>
+              );
+            })}
           </div>
           <FaqList />
         </>
