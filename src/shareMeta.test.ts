@@ -26,5 +26,7 @@ describe("share meta tags", () => {
     expect(metaContent("name", "twitter:card")).toBe("summary_large_image");
     expect(metaContent("name", "twitter:title")).toBe("Arcium Batch Claim");
     expect(metaContent("name", "twitter:image")).toBe("https://arcium-batch-claim.vercel.app/og.png");
+    expect(metaContent("name", "twitter:creator")).toBe("@maskarachico");
+    expect(metaContent("name", "twitter:site")).toBe("@maskarachico");
   });
 });
