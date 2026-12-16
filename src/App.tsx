@@ -22,7 +22,7 @@ import {
   solanaAddressError,
 } from "./lib/addressQuery";
 import { INITIAL_BATCH_SIZE } from "./lib/constants";
-import { copyToClipboard, MAINTAINER } from "./lib/maintainer";
+import { MaintainerLinks } from "./MaintainerLinks";
 import { TipDev } from "./TipDev";
 import { isUnnamedOperator, operatorCardLabel } from "./lib/operatorLabel";
 import { lookupClaimable, refreshPositionExit } from "./lib/positions";
@@ -354,47 +354,6 @@ function BrandMark() {
       height={36}
       alt=""
     />
-  );
-}
-
-function MaintainerLinks() {
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-
-  const onCopyDiscord = () => {
-    void copyToClipboard(MAINTAINER.discord).then((ok) => {
-      setCopyState(ok ? "copied" : "failed");
-      window.setTimeout(() => setCopyState("idle"), 1600);
-    });
-  };
-
-  const copyLabel =
-    copyState === "copied"
-      ? "Copied Discord username"
-      : copyState === "failed"
-        ? "Could not copy Discord username"
-        : "Copy Discord username";
-
-  return (
-    <nav className="maintainer-links" aria-label="Maintainer social links">
-      <a href={MAINTAINER.github.href} target="_blank" rel="noopener noreferrer">
-        GitHub {MAINTAINER.github.label}
-      </a>
-      <a href={MAINTAINER.x.href} target="_blank" rel="noopener noreferrer">
-        X {MAINTAINER.x.label}
-      </a>
-      <span className="maintainer-discord">
-        Discord {MAINTAINER.discord}
-        <button
-          type="button"
-          className="pos-pk-copy"
-          onClick={onCopyDiscord}
-          aria-label={copyLabel}
-          aria-live="polite"
-        >
-          {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
-        </button>
-      </span>
-    </nav>
   );
 }
 
