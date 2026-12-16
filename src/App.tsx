@@ -22,6 +22,7 @@ import {
   solanaAddressError,
 } from "./lib/addressQuery";
 import { INITIAL_BATCH_SIZE } from "./lib/constants";
+import { TipDev } from "./TipDev";
 import { isUnnamedOperator, operatorCardLabel } from "./lib/operatorLabel";
 import { lookupClaimable, refreshPositionExit } from "./lib/positions";
 import { clearCachedProofs } from "./lib/proofCache";
@@ -921,6 +922,7 @@ function ClaimApp() {
           <FaqList />
         </>
       ) : null}
+      <TipDev />
     </div>
   );
 }
