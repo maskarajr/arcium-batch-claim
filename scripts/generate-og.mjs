@@ -55,8 +55,8 @@ if (!existsSync(out)) {
 
 const bytes = statSync(out).size;
 const kb = bytes / 1024;
-if (kb > 300) {
-  console.error(`og.png is ${kb.toFixed(1)} KB; keep under ~300 KB`);
+if (kb > 100) {
+  console.error(`og.png is ${kb.toFixed(1)} KB; keep under ~100 KB`);
   process.exit(1);
 }
 console.log(`Wrote ${out} (${kb.toFixed(1)} KB)`);

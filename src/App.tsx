@@ -22,6 +22,7 @@ import {
   solanaAddressError,
 } from "./lib/addressQuery";
 import { INITIAL_BATCH_SIZE } from "./lib/constants";
+import { MaintainerLinks } from "./MaintainerLinks";
 import { TipDev } from "./TipDev";
 import { isUnnamedOperator, operatorCardLabel } from "./lib/operatorLabel";
 import { lookupClaimable, refreshPositionExit } from "./lib/positions";
@@ -484,6 +485,7 @@ function LookupSheet({
             Official staking portal
           </a>
         </p>
+        <MaintainerLinks />
         <form className="hero" onSubmit={onLookup}>
           <div className={error ? "lookup-join lookup-join--invalid" : "lookup-join"}>
             <input
