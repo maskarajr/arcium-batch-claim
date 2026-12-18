@@ -201,6 +201,22 @@ describe("App lookup / claim races", () => {
     expect(screen.queryByText("Waiting for first proof…")).toBeNull();
   });
 
+  it("replaces an auto-filled address when switching wallets without clearing", async () => {
+    render(<App />);
+    const field = () => screen.getByRole("textbox", { name: /delegator solana addresses/i });
+
+    await act(async () => {
+      publishWallet({ connected: true, publicKey: WALLET });
+    });
+    await waitFor(() => expect(field()).toHaveValue(WALLET.toBase58()));
+
+    const walletB = pkByte(21);
+    await act(async () => {
+      publishWallet({ connected: true, publicKey: walletB });
+    });
+    await waitFor(() => expect(field()).toHaveValue(walletB.toBase58()));
+  });
+
   it("does not refill a cleared field; wallet switch replaces auto-fill only", async () => {
     const user = userEvent.setup();
     render(<App />);

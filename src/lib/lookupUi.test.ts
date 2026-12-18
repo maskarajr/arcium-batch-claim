@@ -52,7 +52,7 @@ describe("walletAddressAfterPkChange", () => {
         prevPk: "AAA",
         nextPk: "BBB",
         field: "AAA",
-        queryAddress: null,
+        queryAddress: "AAA",
         lastAutoFillPk: "AAA",
       }),
     ).toBe("BBB");
@@ -77,6 +77,18 @@ describe("walletAddressAfterPkChange", () => {
         nextPk: "AAA",
         field: "",
         queryAddress: "A,B",
+        lastAutoFillPk: null,
+      }),
+    ).toBeNull();
+  });
+
+  it("does not replace a deep-linked address when a wallet connects", () => {
+    expect(
+      walletAddressAfterPkChange({
+        prevPk: null,
+        nextPk: "WALLET",
+        field: "DEEP",
+        queryAddress: "DEEP",
         lastAutoFillPk: null,
       }),
     ).toBeNull();

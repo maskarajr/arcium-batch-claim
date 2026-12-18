@@ -13,7 +13,9 @@ export type WalletPrefillChange = {
  */
 export function walletAddressAfterPkChange(opts: WalletPrefillChange): string | null {
   if (!opts.nextPk || opts.nextPk === opts.prevPk) return null;
-  if (opts.queryAddress !== null) return null;
+  const queryIsAutoFill =
+    opts.lastAutoFillPk !== null && opts.queryAddress === opts.lastAutoFillPk;
+  if (opts.queryAddress !== null && !queryIsAutoFill) return null;
   if (opts.field.trim() === "") return opts.nextPk;
   if (opts.lastAutoFillPk !== null && opts.field === opts.lastAutoFillPk) return opts.nextPk;
   return null;
