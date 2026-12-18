@@ -2,6 +2,10 @@ import { PublicKey } from "@solana/web3.js";
 
 /** Sequential lookups stay RPC-proxy friendly. */
 export const MAX_LOOKUP_ADDRESSES = 10;
+/** Hard cap on split tokens so a huge paste cannot enumerate forever. */
+export const MAX_LOOKUP_TOKENS = 50;
+/** Invalid lines shown in the sheet; extras collapse to "N more skipped". */
+export const MAX_INVALID_NOTICES = 5;
 
 export type InvalidLookupToken = {
   token: string;
@@ -15,6 +19,8 @@ export type ParsedLookupInput = {
   duplicateCount: number;
   /** Unique valid keys past the cap. */
   overflowCount: number;
+  /** Tokens past `MAX_LOOKUP_TOKENS` that were not classified. */
+  tokenOverflowCount: number;
 };
 
 /** Same check lookup uses: `new PublicKey(trimmed)`. */
@@ -35,7 +41,9 @@ export function parseLookupAddresses(
   raw: string,
   max = MAX_LOOKUP_ADDRESSES,
 ): ParsedLookupInput {
-  const tokens = raw.split(/[\s,]+/).map((t) => t.trim()).filter((t) => t.length > 0);
+  const allTokens = raw.split(/[\s,]+/).map((t) => t.trim()).filter((t) => t.length > 0);
+  const tokenOverflowCount = Math.max(0, allTokens.length - MAX_LOOKUP_TOKENS);
+  const tokens = allTokens.slice(0, MAX_LOOKUP_TOKENS);
   const seen = new Set<string>();
   const valid: string[] = [];
   const invalid: InvalidLookupToken[] = [];
@@ -61,7 +69,7 @@ export function parseLookupAddresses(
     valid.push(canonical);
   }
 
-  return { valid, invalid, duplicateCount, overflowCount };
+  return { valid, invalid, duplicateCount, overflowCount, tokenOverflowCount };
 }
 
 function clipToken(token: string): string {
@@ -71,8 +79,18 @@ function clipToken(token: string): string {
 /** Human lines for invalid / duplicate / cap. Empty if none. */
 export function lookupParseNotices(parsed: ParsedLookupInput, max = MAX_LOOKUP_ADDRESSES): string[] {
   const lines: string[] = [];
-  for (const item of parsed.invalid) {
+  const shownInvalid = parsed.invalid.slice(0, MAX_INVALID_NOTICES);
+  for (const item of shownInvalid) {
     lines.push(`${clipToken(item.token)}: ${item.error}`);
+  }
+  const extraInvalid = parsed.invalid.length - shownInvalid.length;
+  if (extraInvalid > 0) {
+    lines.push(`${extraInvalid} more skipped`);
+  }
+  if (parsed.tokenOverflowCount > 0) {
+    lines.push(
+      `Only the first ${MAX_LOOKUP_TOKENS} tokens were parsed (${parsed.tokenOverflowCount} extra skipped).`,
+    );
   }
   if (parsed.duplicateCount > 0) {
     lines.push(

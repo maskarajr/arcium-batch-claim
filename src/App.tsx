@@ -20,6 +20,13 @@ import {
   readAddressParam,
   replaceAddressSearchParam,
 } from "./lib/addressQuery";
+import {
+  claimableHeadlineMeta,
+  groupReadyTotals,
+  isLookupGroupBusy,
+  lookupRunSummary,
+  walletMayPrefillLookup,
+} from "./lib/lookupUi";
 import { INITIAL_BATCH_SIZE } from "./lib/constants";
 import { MaintainerLinks } from "./MaintainerLinks";
 import { TipDev } from "./TipDev";
@@ -197,7 +204,15 @@ function positionsFromLookup(lookup: AddressLookupState): PosSummary[] {
   });
 }
 
-function AddressHeading({ address }: { address: string }) {
+function AddressHeading({
+  address,
+  claimableLamports,
+  epochs,
+}: {
+  address: string;
+  claimableLamports: bigint;
+  epochs: number;
+}) {
   const [copied, setCopied] = useState(false);
   const onCopy = () => {
     void navigator.clipboard.writeText(address).then(() => {
@@ -219,6 +234,9 @@ function AddressHeading({ address }: { address: string }) {
       >
         {copied ? "Copied" : "Copy"}
       </button>
+      <div className="addr-total">
+        {lamportsToSol(claimableLamports)} SOL · {epochs} epochs
+      </div>
     </div>
   );
 }
@@ -608,11 +626,6 @@ function ClaimApp() {
   const [address, setAddress] = useState(
     () => (typeof window !== "undefined" ? readAddressParam(window.location.search) : null) ?? "",
   );
-  const hadDeepLink = useMemo(
-    () => (typeof window !== "undefined" ? readAddressParam(window.location.search) !== null : false),
-    [],
-  );
-  const [initialWalletPk] = useState(() => wallet.publicKey?.toBase58() ?? null);
   const [lookups, setLookups] = useState<AddressLookupState[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -626,11 +639,12 @@ function ClaimApp() {
   useEffect(() => {
     const pk = wallet.publicKey;
     if (!pk) return;
-    if (hadDeepLink && initialWalletPk && pk.toBase58() === initialWalletPk) return;
+    const query = typeof window !== "undefined" ? readAddressParam(window.location.search) : null;
+    if (!walletMayPrefillLookup(address, query)) return;
     const next = pk.toBase58();
     setAddress(next);
     replaceAddressSearchParam(next);
-  }, [hadDeepLink, initialWalletPk, wallet.publicKey]);
+  }, [address, wallet.publicKey]);
 
   const onAddressChange = useCallback((value: string) => {
     setAddress(value);
@@ -658,7 +672,13 @@ function ClaimApp() {
         return;
       }
       setError(null);
-      setLookups(parsed.valid.map((pk) => ({ address: pk, shells: null, rows: [], error: null })));
+      const groups: AddressLookupState[] = parsed.valid.map((pk) => ({
+        address: pk,
+        shells: null,
+        rows: [],
+        error: null,
+      }));
+      setLookups(groups);
       setNote(
         parsed.valid.length === 1
           ? "Looking up positions…"
@@ -666,10 +686,11 @@ function ClaimApp() {
       );
       setBusy(true);
       replaceAddressSearchParam(parsed.valid.join(","));
+      const multi = parsed.valid.length > 1;
       try {
         for (let i = 0; i < parsed.valid.length; i++) {
           const pk = parsed.valid[i]!;
-          if (parsed.valid.length > 1) {
+          if (multi) {
             setNote(`Looking up ${i + 1}/${parsed.valid.length} · ${ellipsisPk(pk)}`);
           }
           try {
@@ -679,19 +700,21 @@ function ClaimApp() {
               (p: LookupProgress) => {
                 switch (p.kind) {
                   case "positions":
+                    groups[i] = { ...groups[i]!, shells: p.positions, error: null };
                     patchLookup(pk, (cur) => ({ ...cur, shells: p.positions, error: null }));
                     setCurrentEpoch(p.currentEpoch);
                     setNote(
-                      parsed.valid.length > 1
+                      multi
                         ? `${i + 1}/${parsed.valid.length} · ${ellipsisPk(pk)} · Arcium epoch ${p.currentEpoch.toString()}. Streaming proofs…`
                         : `Arcium epoch ${p.currentEpoch.toString()}. Streaming proofs…`,
                     );
                     return;
                   case "row":
+                    groups[i] = { ...groups[i]!, rows: [...groups[i]!.rows, p.row] };
                     patchLookup(pk, (cur) => ({ ...cur, rows: [...cur.rows, p.row] }));
                     setCurrentEpoch(p.currentEpoch);
                     setNote(
-                      parsed.valid.length > 1
+                      multi
                         ? `${i + 1}/${parsed.valid.length} · ${ellipsisPk(pk)} · proofs ${p.fetched}/${p.total}`
                         : `Arcium epoch ${p.currentEpoch.toString()}. Fetching proofs ${p.fetched}/${p.total}`,
                     );
@@ -704,29 +727,28 @@ function ClaimApp() {
               },
               skipCache,
             );
+            groups[i] = { ...groups[i]!, rows: result.rows, error: null };
             patchLookup(pk, (cur) => ({
               ...cur,
               rows: result.rows,
               error: null,
             }));
             setCurrentEpoch(result.currentEpoch);
-            if (i === parsed.valid.length - 1) {
-              setNote(
-                parsed.valid.length > 1
-                  ? `Arcium epoch ${result.currentEpoch.toString()}. ${parsed.valid.length} addresses. ${result.note}`.trim()
-                  : `Arcium epoch ${result.currentEpoch.toString()}. ${result.note}`.trim(),
-              );
-            }
+            if (multi) setNote(lookupRunSummary(groups));
+            else setNote(`Arcium epoch ${result.currentEpoch.toString()}. ${result.note}`.trim());
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
-            if (parsed.valid.length === 1) {
+            if (!multi) {
               setLookups(null);
               setError(message);
             } else {
+              groups[i] = { ...groups[i]!, error: message };
               patchLookup(pk, (cur) => ({ ...cur, error: message }));
+              setNote(lookupRunSummary(groups));
             }
           }
         }
+        if (multi) setNote(lookupRunSummary(groups));
       } finally {
         setBusy(false);
       }
@@ -987,7 +1009,7 @@ function ClaimApp() {
               <div className="ink-copy">
                 <span className="stat-label">Claimable</span>
                 <div className="ink-value">{lamportsToSol(totalLamports)} SOL</div>
-                <span className="ink-meta">{ready.length} epochs</span>
+                <span className="ink-meta">{claimableHeadlineMeta(lookups.length, ready.length)}</span>
               </div>
               <div className="toolbar-actions">
                 <label className="batch-label">
@@ -1022,10 +1044,17 @@ function ClaimApp() {
           <div className="pos-list">
             {lookups.map((group) => {
               const positions = positionsFromLookup(group);
-              const loading = group.shells === null && !group.error;
+              const loading = isLookupGroupBusy(group);
+              const groupTotals = groupReadyTotals(group.rows);
               return (
                 <div className="addr-group" key={group.address}>
-                  {multiAddress ? <AddressHeading address={group.address} /> : null}
+                  {multiAddress ? (
+                    <AddressHeading
+                      address={group.address}
+                      claimableLamports={groupTotals.lamports}
+                      epochs={groupTotals.epochs}
+                    />
+                  ) : null}
                   {group.error ? (
                     <p className="addr-error" role="alert">
                       {group.error}
@@ -1040,7 +1069,7 @@ function ClaimApp() {
                       <PositionBlock
                         key={`${group.address}:${p.acc}`}
                         p={p}
-                        busy={busy}
+                        busy={claiming || loading}
                         packSize={packSize}
                         currentEpoch={currentEpoch}
                         walletPk={wallet.publicKey?.toBase58() ?? null}

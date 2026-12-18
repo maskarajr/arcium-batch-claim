@@ -264,9 +264,16 @@ h1 {
 .addr-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 12px 16px 8px;
   min-width: 0;
+}
+.addr-total {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 .addr-label {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

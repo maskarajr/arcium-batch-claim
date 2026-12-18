@@ -1,7 +1,9 @@
 import { PublicKey } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
 import {
+  MAX_INVALID_NOTICES,
   MAX_LOOKUP_ADDRESSES,
+  MAX_LOOKUP_TOKENS,
   isValidSolanaAddress,
   lookupParseNotices,
   parseLookupAddresses,
@@ -57,6 +59,7 @@ describe("parseLookupAddresses", () => {
       invalid: [],
       duplicateCount: 0,
       overflowCount: 0,
+      tokenOverflowCount: 0,
     });
     expect(parseLookupAddresses("  \n , \t ")).toMatchObject({ valid: [], invalid: [] });
   });
@@ -102,6 +105,14 @@ describe("parseLookupAddresses", () => {
     expect(parsed.valid).toEqual([A, B]);
     expect(parsed.overflowCount).toBe(1);
   });
+
+  it("caps total tokens before classifying", () => {
+    const junk = Array.from({ length: MAX_LOOKUP_TOKENS + 7 }, (_, i) => `nope${i}`);
+    const parsed = parseLookupAddresses(junk.join(" "));
+    expect(parsed.valid).toEqual([]);
+    expect(parsed.invalid).toHaveLength(MAX_LOOKUP_TOKENS);
+    expect(parsed.tokenOverflowCount).toBe(7);
+  });
 });
 
 describe("lookupParseNotices", () => {
@@ -115,6 +126,15 @@ describe("lookupParseNotices", () => {
     expect(lines.some((l) => l.startsWith("no:"))).toBe(true);
     expect(lines).toContain("1 duplicate address skipped.");
     expect(lines.some((l) => l.includes("first 10"))).toBe(true);
+  });
+
+  it("shows at most 5 invalid notices plus N more skipped", () => {
+    const junk = Array.from({ length: MAX_INVALID_NOTICES + 4 }, (_, i) => `bad${i}`);
+    const parsed = parseLookupAddresses(junk.join(","));
+    const lines = lookupParseNotices(parsed);
+    const invalidLines = lines.filter((l) => l.includes(":"));
+    expect(invalidLines).toHaveLength(MAX_INVALID_NOTICES);
+    expect(lines).toContain("4 more skipped");
   });
 });
 
