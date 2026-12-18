@@ -1,17 +1,32 @@
-/** Wallet connect fills lookup only when the field and `?address=` are empty. */
-export function walletMayPrefillLookup(input: string, queryAddress: string | null): boolean {
-  if (input.trim().length > 0) return false;
-  if (queryAddress !== null) return false;
-  return true;
+/** Apply wallet prefill only when the public key actually changes. */
+export type WalletPrefillChange = {
+  prevPk: string | null;
+  nextPk: string | null;
+  field: string;
+  queryAddress: string | null;
+  lastAutoFillPk: string | null;
+};
+
+/**
+ * Returns the field value to set, or `null` to leave the field alone.
+ * Never called in response to the user editing — only on wallet pk change.
+ */
+export function walletAddressAfterPkChange(opts: WalletPrefillChange): string | null {
+  if (!opts.nextPk || opts.nextPk === opts.prevPk) return null;
+  if (opts.queryAddress !== null) return null;
+  if (opts.field.trim() === "") return opts.nextPk;
+  if (opts.lastAutoFillPk !== null && opts.field === opts.lastAutoFillPk) return opts.nextPk;
+  return null;
 }
 
 export type LookupGroupSnapshot = {
   shells: readonly unknown[] | null;
   error: string | null;
+  lookupPending: boolean;
 };
 
-export function isLookupGroupBusy(group: LookupGroupSnapshot): boolean {
-  return group.shells === null && group.error === null;
+export function isLookupGroupBusy(group: { lookupPending: boolean }): boolean {
+  return group.lookupPending;
 }
 
 /** Terminal-style: "3 addresses: 2 with positions, 1 empty, 0 errors". */
@@ -23,8 +38,8 @@ export function lookupRunSummary(groups: readonly LookupGroupSnapshot[]): string
   let loading = 0;
   for (const g of groups) {
     if (g.error) errors += 1;
-    else if (g.shells === null) loading += 1;
-    else if (g.shells.length > 0) withPositions += 1;
+    else if (g.lookupPending) loading += 1;
+    else if ((g.shells?.length ?? 0) > 0) withPositions += 1;
     else empty += 1;
   }
   const noun = n === 1 ? "address" : "addresses";
@@ -50,4 +65,16 @@ export function groupReadyTotals(
     epochs += 1;
   }
   return { lamports, epochs };
+}
+
+export function epochRowKey(row: { stakeOffset: bigint; epoch: bigint }): string {
+  return `${row.stakeOffset}:${row.epoch}`;
+}
+
+export function dropClaimedRows<T extends { stakeOffset: bigint; epoch: bigint }>(
+  rows: readonly T[],
+  claimedKeys: ReadonlySet<string>,
+): T[] {
+  if (claimedKeys.size === 0) return [...rows];
+  return rows.filter((r) => !claimedKeys.has(epochRowKey(r)));
 }

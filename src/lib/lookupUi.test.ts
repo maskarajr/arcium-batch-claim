@@ -1,28 +1,85 @@
 import { describe, expect, it } from "vitest";
 import {
   claimableHeadlineMeta,
+  dropClaimedRows,
+  epochRowKey,
   groupReadyTotals,
   isLookupGroupBusy,
   lookupRunSummary,
-  walletMayPrefillLookup,
+  walletAddressAfterPkChange,
 } from "./lookupUi";
 
-describe("walletMayPrefillLookup", () => {
-  it("prefills only when input and query are empty", () => {
-    expect(walletMayPrefillLookup("", null)).toBe(true);
-    expect(walletMayPrefillLookup("   ", null)).toBe(true);
+describe("walletAddressAfterPkChange", () => {
+  it("fills an empty field when a wallet connects", () => {
+    expect(
+      walletAddressAfterPkChange({
+        prevPk: null,
+        nextPk: "AAA",
+        field: "",
+        queryAddress: null,
+        lastAutoFillPk: null,
+      }),
+    ).toBe("AAA");
   });
 
-  it("does not overwrite a filled input", () => {
-    expect(walletMayPrefillLookup("11111111111111111111111111111111", null)).toBe(false);
-    expect(walletMayPrefillLookup("a,b", null)).toBe(false);
+  it("does nothing when the public key did not change", () => {
+    expect(
+      walletAddressAfterPkChange({
+        prevPk: "AAA",
+        nextPk: "AAA",
+        field: "",
+        queryAddress: null,
+        lastAutoFillPk: "AAA",
+      }),
+    ).toBeNull();
   });
 
-  it("does not replace an existing query, including empty or multi", () => {
-    expect(walletMayPrefillLookup("", "")).toBe(false);
-    expect(walletMayPrefillLookup("", "pk")).toBe(false);
-    expect(walletMayPrefillLookup("", "A,B")).toBe(false);
-    expect(walletMayPrefillLookup("paste", "A,B")).toBe(false);
+  it("does not refill after the user clears the field", () => {
+    expect(
+      walletAddressAfterPkChange({
+        prevPk: "AAA",
+        nextPk: "AAA",
+        field: "",
+        queryAddress: null,
+        lastAutoFillPk: "AAA",
+      }),
+    ).toBeNull();
+  });
+
+  it("replaces a previous auto-fill when the wallet switches", () => {
+    expect(
+      walletAddressAfterPkChange({
+        prevPk: "AAA",
+        nextPk: "BBB",
+        field: "AAA",
+        queryAddress: null,
+        lastAutoFillPk: "AAA",
+      }),
+    ).toBe("BBB");
+  });
+
+  it("does not replace a typed address when the wallet switches", () => {
+    expect(
+      walletAddressAfterPkChange({
+        prevPk: "AAA",
+        nextPk: "BBB",
+        field: "typed",
+        queryAddress: null,
+        lastAutoFillPk: "AAA",
+      }),
+    ).toBeNull();
+  });
+
+  it("never replaces an existing ?address= query", () => {
+    expect(
+      walletAddressAfterPkChange({
+        prevPk: null,
+        nextPk: "AAA",
+        field: "",
+        queryAddress: "A,B",
+        lastAutoFillPk: null,
+      }),
+    ).toBeNull();
   });
 });
 
@@ -30,30 +87,28 @@ describe("lookupRunSummary", () => {
   it("counts positions, empty, and errors", () => {
     expect(
       lookupRunSummary([
-        { shells: [{ id: 1 }], error: null },
-        { shells: [{ id: 2 }], error: null },
-        { shells: [], error: null },
+        { shells: [{ id: 1 }], error: null, lookupPending: false },
+        { shells: [{ id: 2 }], error: null, lookupPending: false },
+        { shells: [], error: null, lookupPending: false },
       ]),
     ).toBe("3 addresses: 2 with positions, 1 empty, 0 errors");
   });
 
-  it("counts errors and loading", () => {
+  it("counts pending as loading even after shells arrive", () => {
     expect(
       lookupRunSummary([
-        { shells: [{ id: 1 }], error: null },
-        { shells: null, error: "RPC 403" },
-        { shells: null, error: null },
+        { shells: [{ id: 1 }], error: null, lookupPending: false },
+        { shells: [{ id: 2 }], error: null, lookupPending: true },
+        { shells: null, error: "RPC 403", lookupPending: false },
       ]),
     ).toBe("3 addresses: 1 with positions, 0 empty, 1 error, 1 loading");
   });
 });
 
 describe("isLookupGroupBusy", () => {
-  it("is busy only until shells or error land", () => {
-    expect(isLookupGroupBusy({ shells: null, error: null })).toBe(true);
-    expect(isLookupGroupBusy({ shells: [], error: null })).toBe(false);
-    expect(isLookupGroupBusy({ shells: null, error: "fail" })).toBe(false);
-    expect(isLookupGroupBusy({ shells: [{ id: 1 }], error: null })).toBe(false);
+  it("stays busy until lookupClaimable settles, even with shells", () => {
+    expect(isLookupGroupBusy({ lookupPending: true })).toBe(true);
+    expect(isLookupGroupBusy({ lookupPending: false })).toBe(false);
   });
 });
 
@@ -77,5 +132,13 @@ describe("groupReadyTotals", () => {
         { status: "proof-ready", amountLamports: 2_000n },
       ]),
     ).toEqual({ lamports: 3_000n, epochs: 2 });
+  });
+});
+
+describe("dropClaimedRows", () => {
+  it("keeps unclaimed epochs and drops session-claimed keys", () => {
+    const a = { stakeOffset: 1n, epoch: 10n };
+    const b = { stakeOffset: 1n, epoch: 11n };
+    expect(dropClaimedRows([a, b], new Set([epochRowKey(a)]))).toEqual([b]);
   });
 });

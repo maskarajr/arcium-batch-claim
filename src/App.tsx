@@ -1,6 +1,6 @@
 import { ConnectionProvider, WalletProvider, useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { WalletModalProvider, WalletMultiButton, useWalletModal } from "@solana/wallet-adapter-react-ui";
-import { useCallback, useEffect, useMemo, useState, type FC, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FC, type FormEvent, type ReactNode } from "react";
 import {
   activityHeadline,
   activityItems,
@@ -22,10 +22,12 @@ import {
 } from "./lib/addressQuery";
 import {
   claimableHeadlineMeta,
+  dropClaimedRows,
+  epochRowKey,
   groupReadyTotals,
   isLookupGroupBusy,
   lookupRunSummary,
-  walletMayPrefillLookup,
+  walletAddressAfterPkChange,
 } from "./lib/lookupUi";
 import { INITIAL_BATCH_SIZE } from "./lib/constants";
 import { MaintainerLinks } from "./MaintainerLinks";
@@ -186,6 +188,8 @@ type AddressLookupState = {
   shells: PositionShell[] | null;
   rows: ClaimableRow[];
   error: string | null;
+  /** True until `lookupClaimable` for this address resolves or throws. */
+  lookupPending: boolean;
 };
 
 function positionsFromLookup(lookup: AddressLookupState): PosSummary[] {
@@ -627,7 +631,7 @@ function ClaimApp() {
     () => (typeof window !== "undefined" ? readAddressParam(window.location.search) : null) ?? "",
   );
   const [lookups, setLookups] = useState<AddressLookupState[] | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [lookupInFlight, setLookupInFlight] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notices, setNotices] = useState<string[]>([]);
   const [note, setNote] = useState("");
@@ -635,16 +639,30 @@ function ClaimApp() {
   const [claiming, setClaiming] = useState(false);
   const [packSize, setPackSize] = useState(INITIAL_BATCH_SIZE);
   const [currentEpoch, setCurrentEpoch] = useState<bigint | null>(null);
+  const lookupRunId = useRef(0);
+  const claimedEpochKeys = useRef(new Set<string>());
+  const addressRef = useRef(address);
+  addressRef.current = address;
+  const walletPkSeen = useRef<string | null>(null);
+  const lastAutoFillPk = useRef<string | null>(null);
 
   useEffect(() => {
-    const pk = wallet.publicKey;
-    if (!pk) return;
+    const next = wallet.publicKey?.toBase58() ?? null;
+    const prev = walletPkSeen.current;
+    walletPkSeen.current = next;
     const query = typeof window !== "undefined" ? readAddressParam(window.location.search) : null;
-    if (!walletMayPrefillLookup(address, query)) return;
-    const next = pk.toBase58();
-    setAddress(next);
-    replaceAddressSearchParam(next);
-  }, [address, wallet.publicKey]);
+    const fill = walletAddressAfterPkChange({
+      prevPk: prev,
+      nextPk: next,
+      field: addressRef.current,
+      queryAddress: query,
+      lastAutoFillPk: lastAutoFillPk.current,
+    });
+    if (fill === null) return;
+    lastAutoFillPk.current = fill;
+    setAddress(fill);
+    replaceAddressSearchParam(fill);
+  }, [wallet.publicKey]);
 
   const onAddressChange = useCallback((value: string) => {
     setAddress(value);
@@ -652,7 +670,8 @@ function ClaimApp() {
   }, []);
 
   const patchLookup = useCallback(
-    (owner: string, patch: (cur: AddressLookupState) => AddressLookupState) => {
+    (owner: string, runId: number, patch: (cur: AddressLookupState) => AddressLookupState) => {
+      if (runId !== lookupRunId.current) return;
       setLookups((prev) => prev?.map((item) => (item.address === owner ? patch(item) : item)) ?? null);
     },
     [],
@@ -672,11 +691,14 @@ function ClaimApp() {
         return;
       }
       setError(null);
+      const runId = ++lookupRunId.current;
+      claimedEpochKeys.current = new Set();
       const groups: AddressLookupState[] = parsed.valid.map((pk) => ({
         address: pk,
         shells: null,
         rows: [],
         error: null,
+        lookupPending: true,
       }));
       setLookups(groups);
       setNote(
@@ -684,11 +706,13 @@ function ClaimApp() {
           ? "Looking up positions…"
           : `Looking up 1/${parsed.valid.length} · ${ellipsisPk(parsed.valid[0]!)}`,
       );
-      setBusy(true);
+      setLookupInFlight(true);
       replaceAddressSearchParam(parsed.valid.join(","));
       const multi = parsed.valid.length > 1;
+      const stillThisRun = () => runId === lookupRunId.current;
       try {
         for (let i = 0; i < parsed.valid.length; i++) {
+          if (!stillThisRun()) return;
           const pk = parsed.valid[i]!;
           if (multi) {
             setNote(`Looking up ${i + 1}/${parsed.valid.length} · ${ellipsisPk(pk)}`);
@@ -698,10 +722,11 @@ function ClaimApp() {
               connection,
               pk,
               (p: LookupProgress) => {
+                if (!stillThisRun()) return;
                 switch (p.kind) {
                   case "positions":
                     groups[i] = { ...groups[i]!, shells: p.positions, error: null };
-                    patchLookup(pk, (cur) => ({ ...cur, shells: p.positions, error: null }));
+                    patchLookup(pk, runId, (cur) => ({ ...cur, shells: p.positions, error: null }));
                     setCurrentEpoch(p.currentEpoch);
                     setNote(
                       multi
@@ -710,8 +735,14 @@ function ClaimApp() {
                     );
                     return;
                   case "row":
-                    groups[i] = { ...groups[i]!, rows: [...groups[i]!.rows, p.row] };
-                    patchLookup(pk, (cur) => ({ ...cur, rows: [...cur.rows, p.row] }));
+                    groups[i] = {
+                      ...groups[i]!,
+                      rows: dropClaimedRows([...groups[i]!.rows, p.row], claimedEpochKeys.current),
+                    };
+                    patchLookup(pk, runId, (cur) => ({
+                      ...cur,
+                      rows: dropClaimedRows([...cur.rows, p.row], claimedEpochKeys.current),
+                    }));
                     setCurrentEpoch(p.currentEpoch);
                     setNote(
                       multi
@@ -727,37 +758,44 @@ function ClaimApp() {
               },
               skipCache,
             );
-            groups[i] = { ...groups[i]!, rows: result.rows, error: null };
-            patchLookup(pk, (cur) => ({
+            if (!stillThisRun()) return;
+            const rows = dropClaimedRows(result.rows, claimedEpochKeys.current);
+            groups[i] = { ...groups[i]!, rows, error: null, lookupPending: false };
+            patchLookup(pk, runId, (cur) => ({
               ...cur,
-              rows: result.rows,
+              rows,
               error: null,
+              lookupPending: false,
             }));
             setCurrentEpoch(result.currentEpoch);
             if (multi) setNote(lookupRunSummary(groups));
             else setNote(`Arcium epoch ${result.currentEpoch.toString()}. ${result.note}`.trim());
           } catch (err) {
+            if (!stillThisRun()) return;
             const message = err instanceof Error ? err.message : String(err);
             if (!multi) {
               setLookups(null);
               setError(message);
             } else {
-              groups[i] = { ...groups[i]!, error: message };
-              patchLookup(pk, (cur) => ({ ...cur, error: message }));
+              groups[i] = { ...groups[i]!, error: message, lookupPending: false };
+              patchLookup(pk, runId, (cur) => ({ ...cur, error: message, lookupPending: false }));
               setNote(lookupRunSummary(groups));
             }
           }
         }
-        if (multi) setNote(lookupRunSummary(groups));
+        if (stillThisRun() && multi) setNote(lookupRunSummary(groups));
       } finally {
-        setBusy(false);
+        if (stillThisRun()) setLookupInFlight(false);
       }
     },
     [address, connection, patchLookup],
   );
 
+  const initialAddressQuery = useRef(
+    typeof window !== "undefined" ? readAddressParam(window.location.search) : null,
+  );
   useEffect(() => {
-    const raw = typeof window !== "undefined" ? readAddressParam(window.location.search) : null;
+    const raw = initialAddressQuery.current;
     if (raw === null) return;
     setAddress(raw);
     const parsed = parseLookupAddresses(raw);
@@ -811,7 +849,6 @@ function ClaimApp() {
         return;
       }
       setError(null);
-      setBusy(true);
       setClaiming(true);
       setClaimEvents([]);
       const groups = groupRowsByStakeAccOrder(slice, stakeAccOrder);
@@ -837,11 +874,12 @@ function ClaimApp() {
                 case "claim-error":
                   return;
                 case "claimed": {
-                  const gone = `${event.stakeOffset}:${event.epoch}`;
+                  const gone = epochRowKey(event);
+                  claimedEpochKeys.current.add(gone);
                   setLookups((prev) =>
                     prev?.map((g) => ({
                       ...g,
-                      rows: g.rows.filter((r) => `${r.stakeOffset}:${r.epoch}` !== gone),
+                      rows: g.rows.filter((r) => epochRowKey(r) !== gone),
                     })) ?? null,
                   );
                   return;
@@ -854,11 +892,12 @@ function ClaimApp() {
             },
           });
           if (result.claimedKeys.length > 0) {
-            const gone = new Set(result.claimedKeys);
+            for (const key of result.claimedKeys) claimedEpochKeys.current.add(key);
+            const gone = claimedEpochKeys.current;
             setLookups((prev) =>
               prev?.map((g) => ({
                 ...g,
-                rows: g.rows.filter((r) => !gone.has(`${r.stakeOffset}:${r.epoch}`)),
+                rows: dropClaimedRows(g.rows, gone),
               })) ?? null,
             );
           }
@@ -870,7 +909,6 @@ function ClaimApp() {
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setBusy(false);
         setClaiming(false);
       }
     },
@@ -911,7 +949,6 @@ function ClaimApp() {
       }
       if (!confirmed) return;
       setError(null);
-      setBusy(true);
       setClaiming(true);
       setClaimEvents([]);
       try {
@@ -979,7 +1016,6 @@ function ClaimApp() {
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setBusy(false);
         setClaiming(false);
       }
     },
@@ -987,17 +1023,18 @@ function ClaimApp() {
   );
 
   const idle = lookups === null;
+  const lookupLocked = lookupInFlight || claiming;
 
   return (
     <div className={idle ? "wrap wrap--idle" : "wrap wrap--results"}>
       <LookupSheet
         address={address}
-        busy={busy}
+        busy={lookupLocked}
         error={error}
         notices={notices}
         note={note}
         compact={!idle}
-        footer={idle && !busy ? <IdleGuide /> : undefined}
+        footer={idle && !lookupLocked ? <IdleGuide /> : undefined}
         onAddress={onAddressChange}
         onLookup={onLookup}
       />
@@ -1019,16 +1056,16 @@ function ClaimApp() {
                     min={1}
                     max={16}
                     value={packSize}
-                    disabled={busy}
+                    disabled={lookupLocked}
                     onChange={(e) => setPackSize(Math.max(1, Number(e.target.value) || 1))}
                   />
                 </label>
                 {multiAddress ? null : (
-                  <button type="button" className="primary" disabled={busy || ready.length === 0} onClick={() => void runClaim(ready)}>
+                  <button type="button" className="primary" disabled={lookupLocked || ready.length === 0} onClick={() => void runClaim(ready)}>
                     Claim all
                   </button>
                 )}
-                <button type="button" className="ghost" disabled={busy || lookups.length === 0} onClick={onForceRefresh}>
+                <button type="button" className="ghost" disabled={lookupLocked || lookups.length === 0} onClick={onForceRefresh}>
                   Force refresh
                 </button>
               </div>
@@ -1044,8 +1081,9 @@ function ClaimApp() {
           <div className="pos-list">
             {lookups.map((group) => {
               const positions = positionsFromLookup(group);
-              const loading = isLookupGroupBusy(group);
+              const pending = isLookupGroupBusy(group);
               const groupTotals = groupReadyTotals(group.rows);
+              const awaitingShells = pending && positions.length === 0;
               return (
                 <div className="addr-group" key={group.address}>
                   {multiAddress ? (
@@ -1060,7 +1098,7 @@ function ClaimApp() {
                       {group.error}
                     </p>
                   ) : null}
-                  {loading ? (
+                  {awaitingShells ? (
                     <LookupSkeleton />
                   ) : group.error && positions.length === 0 ? null : positions.length === 0 ? (
                     <EmptyPositions />
@@ -1069,7 +1107,7 @@ function ClaimApp() {
                       <PositionBlock
                         key={`${group.address}:${p.acc}`}
                         p={p}
-                        busy={claiming || loading}
+                        busy={claiming || pending}
                         packSize={packSize}
                         currentEpoch={currentEpoch}
                         walletPk={wallet.publicKey?.toBase58() ?? null}
